@@ -55,6 +55,7 @@ const api = {
   arknightsSetSystemCursor: (payload) => electron.ipcRenderer.invoke("arknights:set-system-cursor", payload),
   arknightsAnalyze: (payload) => electron.ipcRenderer.invoke("arknights:analyze", payload),
   arknightsSetAbPath: (payload) => electron.ipcRenderer.invoke("arknights:set-ab-path", payload),
+  arknightsRepairAbPaths: () => electron.ipcRenderer.invoke("arknights:repair-ab-paths"),
   arknightsTextConfigInspect: (payload) => electron.ipcRenderer.invoke("arknights:text-config-inspect", payload),
   arknightsTextConfigSave: (payload) => electron.ipcRenderer.invoke("arknights:text-config-save", payload),
   arknightsDumpConfigGet: () => electron.ipcRenderer.invoke("arknights:dump-config-get"),

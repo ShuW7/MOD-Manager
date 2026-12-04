@@ -388,7 +388,9 @@ export function useModImport({
         syncCharacterCache: ok > 0,
         conflictDelay: 1400,
       });
-      if (managedResults.length === 1 && modResults.length === 0) {
+      if (modResult?.preparationWarnings?.length) {
+        setToast({ type: "warning", message: t("arknights.importBundlesDeferred", { error: modResult.preparationWarnings[0].error }) });
+      } else if (managedResults.length === 1 && modResults.length === 0) {
         setToast({
           type: managedResults[0].success ? "success" : "error",
           message: getManagedInstallResultMessage(managedResults[0]),
@@ -432,6 +434,11 @@ export function useModImport({
     if (result.success) {
       setNewModFile(null);
       setNewModName("");
+      if (result.preparationWarnings?.length) {
+        await loadMods({ syncCharacterCache: true, conflictDelay: 1400 });
+        setToast({ type: "warning", message: t("arknights.importBundlesDeferred", { error: result.preparationWarnings[0].error }) });
+        return;
+      }
       if (result.integratedPackage) {
         await loadMods({
           syncCharacterCache: true,
@@ -670,14 +677,16 @@ export function useModImport({
         (r) => r.success && r.integratedPackage,
       );
       setToast({
-        type: fail > 0 ? "error" : "success",
+        type: fail > 0 ? "error" : result?.preparationWarnings?.length ? "warning" : "success",
         message:
           fail > 0
             ? t("mods.import.installResult", {
                 ok,
                 fail,
               })
-            : importedIntegrated
+            : result?.preparationWarnings?.length
+              ? t("arknights.importBundlesDeferred", { error: result.preparationWarnings[0].error })
+              : importedIntegrated
                 ? t("mods.import.integratedInstalled", {
                     characterCount: integratedStats?.characterCount || 0,
                     modCount: integratedStats?.modCount || 0,

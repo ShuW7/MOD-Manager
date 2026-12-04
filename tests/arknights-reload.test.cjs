@@ -21,7 +21,7 @@ function fixture(t) {
   const runtime = { protocol: 2, pid: 42, manifest: path.join(p.bundleRoot, 'manifest.tsv'), lastPatch: '' };
   const requests = [], workers = [], syncs = [];
   let running = true, replyLost = false, mutate = false, remove = false, mutateDuringStatus = false;
-  const reload = createModReloader({ paths: () => p, resolveMod: () => mod, characterIds: () => ['char_001_demo'], sync(options) { syncs.push(options); },
+  const reload = createModReloader({ paths: () => p, resolveMod: () => mod, sync(options) { syncs.push(options); },
     async runNative(args) {
       requests.push(args);
       if (args[0] === '--status') {
@@ -34,7 +34,7 @@ function fixture(t) {
       if (replyLost) throw Error('lost reply');
       return { success: true, ...runtime };
     },
-    async runWorker(payload) {
+    async buildPatch(_paths, payload) {
       workers.push(payload);
       fs.mkdirSync(payload.output, { recursive: true }); fs.writeFileSync(path.join(payload.output, 'manifest.tsv'), 'fixture');
       if (mutate) fs.writeFileSync(path.join(mod, 'char_001_demo.png'), 'changed while building');
@@ -65,13 +65,13 @@ test('single-Mod reload preserves unrelated routes, recovers a lost reply, and u
   const f = fixture(t); f.configure({ replyLost: true });
   const first = await f.reload({ characterName: 'operator', modName: 'sample' });
   assert.equal(first.autoReloaded, true); assert.equal(first.bundleCount, 1);
-  assert.deepEqual(f.workers[0].affectedBundles, ['skinpack/a.ab']);
+  assert.deepEqual(f.workers[0].previousBundles.map(row => row.logical), ['skinpack/a.ab', 'skinpack/b.ab']);
   const accepted = f.runtime.lastPatch;
   assert(fs.existsSync(accepted), 'Accepted patch must remain available to the runtime');
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(path.dirname(accepted), 'bundle-index.json'))).bundles.find(b => b.logical === 'skinpack/b.ab'), f.other);
   f.configure({ remove: true, replyLost: false });
   await f.reload({ characterName: 'operator', modName: 'sample' });
-  assert.deepEqual(f.workers[1].affectedBundles, ['skinpack/a.ab']);
+  assert.deepEqual(f.workers[1].previousBundles.map(row => row.logical), ['skinpack/b.ab', 'skinpack/a.ab']);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(path.dirname(f.runtime.lastPatch), 'bundle-index.json'))).bundles, [f.other]);
   assert(f.requests.every(args => !['--launch', '--check'].includes(args[0])));
 });
@@ -99,7 +99,8 @@ test('resource sync reuses unrelated generated copies but force-refreshes the se
   fs.writeFileSync(source, 'new!!'); fs.utimesSync(source, before.atime, before.mtime);
   const copied = [];
   deploy({ ...options, changedModPath: f.mod, copy(from, to) { copied.push(from); fs.copyFileSync(from, to); } });
-  assert.deepEqual(copied, [source]);
+  assert.equal(copied[0], source);
+  assert(copied.slice(1).every(file => file === path.join(f.p.destination, modId(other), 'other.png')));
   assert.equal(fs.readFileSync(path.join(f.p.destination, modId(f.mod), 'char_001_demo.png'), 'utf8'), 'new!!');
   assert.equal(fs.readFileSync(path.join(f.p.destination, modId(other), 'other.png'), 'utf8'), 'unrelated');
 });

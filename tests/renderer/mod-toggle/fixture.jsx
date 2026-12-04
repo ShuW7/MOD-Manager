@@ -1,6 +1,7 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
 import ModView from "../../../app/src/renderer/features/mods/ModView.jsx";
+import { getModViewPreferenceStorageKey, normalizeModViewPreferences } from "../../../app/src/renderer/features/mods/model/modHelpers.js";
 import "../../../app/src/renderer/styles/index.css";
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -126,12 +127,57 @@ async function toggleAcrossNavigation() {
   saveBeforeReply = false;
 }
 
+function seedPreferences(characterName, collections) {
+  const key = getModViewPreferenceStorageKey("arknights", characterName);
+  localStorage.setItem(key, JSON.stringify({
+    localCollectionsEnabled: collections, exclusiveMode: true, selectionModeVersion: 2,
+  }));
+  return key;
+}
+
+async function verifyOverlayToggle() {
+  root.unmount();
+  const key = seedPreferences(characterA, true);
+  const overlayMods = mods.map((mod, index) => ({ ...mod, enabled: index === 1 }));
+  const toggles = [];
+  const listeners = ["onSelectChar", "onCoversChanged", "onModsChanged", "onMarkedModsChanged", "onHotkeysChanged",
+    "onPresetsChanged", "onGamesChanged", "onOverlayScaleChanged", "onWindowHidden", "onWindowShown"];
+  window.overlayApi = {
+    ...Object.fromEntries(listeners.map(type => [type, () => {}])),
+    onLanguageChanged: () => () => {},
+    i18nGetLanguage: async () => ({ success: true, language: "zh-CN" }),
+    getCharacters: async () => ({ success: true, gameId: "arknights", characters: [{ name: characterA, modCount: 2 }] }),
+    getMods: async () => ({ success: true, sections: [{ id: "base", name: "默认" }], mods: overlayMods.map(mod => ({ ...mod })) }),
+    getPresets: async () => ({ success: true, presets: [] }),
+    getSettings: async () => ({ success: true }),
+    getHotkey: async () => ({ success: true }),
+    toggleMod: async (_character, name, enabled) => {
+      toggles.push({ name, enabled });
+      overlayMods.find(mod => mod.name === name).enabled = enabled;
+      return { success: true };
+    },
+  };
+  await import("../../../app/src/renderer/overlay/index.js");
+  await until(() => document.querySelectorAll('#modList [role="switch"]').length === 2, "Overlay switches are missing");
+  check(!document.getElementById("exclusiveBtn"), "Overlay still exposes the single-select control");
+  document.querySelector('#modList [aria-checked="false"]').click();
+  await until(() => document.querySelectorAll('#modList [aria-checked="true"]').length === 2, "Overlay did not retain both enabled Mods");
+  check(toggles.length === 1 && toggles[0].name === overlayMods[0].name && toggles[0].enabled, "Overlay altered an unrelated Mod");
+  check(localStorage.getItem(key) === JSON.stringify({ localCollectionsEnabled: true }), "Overlay did not remove the legacy fields");
+}
+
 window.runToggleFeedbackTest = async () => {
   localStorage.clear(); sessionStorage.clear();
+  const key = seedPreferences(characterA, false);
+  const untouchedCharacterKey = seedPreferences(characterB, true);
+  normalizeModViewPreferences();
+  check(localStorage.getItem(key) === JSON.stringify({ localCollectionsEnabled: false }), "Legacy preference was not cleaned");
+  check(localStorage.getItem(untouchedCharacterKey) === JSON.stringify({ localCollectionsEnabled: true }), "Cleanup lost the collection preference for another character");
   const results = [];
   for (const mode of ["list", "gallery"]) {
     await mount(mode);
     results.push(await toggleWithSlowReply(mode, true, `${mode}-pending.png`));
+    check(mods.every(mod => mod.enabled), "Enabling one Mod disabled another because of a legacy single-select preference");
     results.push(await toggleWithSlowReply(mode, false));
   }
   await mount("list");
@@ -142,5 +188,6 @@ window.runToggleFeedbackTest = async () => {
   pending();
   await until(() => !loading() && document.querySelector(".toast-error"), "Failure did not clear feedback and show error");
   check(switches().every(button => !button.disabled), "IPC rejection left switches disabled");
-  return { success: true, results, navigationRetainedProgress: true, rejectedReplyRecovered: true };
+  await verifyOverlayToggle();
+  return { success: true, results, navigationRetainedProgress: true, rejectedReplyRecovered: true, independentOverlayToggle: true };
 };

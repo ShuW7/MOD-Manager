@@ -45,7 +45,7 @@ test('a duplicate launch returns before loading application or translation servi
   }
 });
 
-test('application services share current settings and preserve ordinary RAR extraction', async () => {
+test('application services share current settings and preserve ordinary RAR extraction', async t => {
   const profile = fs.mkdtempSync(path.join(results, 'main-services-'));
   const originalLoad = Module._load;
   const childProcess = require('node:child_process');
@@ -170,6 +170,47 @@ test('application services share current settings and preserve ordinary RAR extr
     assert.match(fs.readFileSync(path.join(destination, 'mod.ini'), 'utf8'), /deadbeef/);
     exitCode = 3;
     await assert.rejects(extractArchiveWithExternalTool(archive, destination), /UnRAR 解压失败.*CRC Error/);
+
+    const arknights = require(path.join(main, 'games/arknights/service.cjs'));
+    const sync = t.mock.method(arknights, 'onModsChanged', () => { throw Error('Disabled import triggered deployment'); });
+    const prepare = t.mock.method(arknights, 'prepareImportedMod', arknights.prepareImportedMod);
+    const notifications = require(path.join(main, 'desktop/notifications.cjs'));
+    const notify = t.mock.method(notifications, 'notifyCharacterListChanged', notifications.notifyCharacterListChanged);
+    const source = path.join(profile, 'local-mod-source');
+    fs.mkdirSync(source);
+    fs.writeFileSync(path.join(source, 'illust_char_1001_amiya2.png'), 'fixture');
+    const imported = await invoke('add-mod', { characterName: 'UI', filePath: source, modInfo: { name: 'single' } });
+    assert.equal(imported.success, true, imported.error);
+    assert.equal(imported.modName, 'single');
+    assert.equal(path.basename(imported.targetPath), 'DISABLED_single');
+    assert.equal(fs.existsSync(path.join(path.dirname(imported.targetPath), 'single')), false);
+
+    const multiSource = path.join(profile, 'multiple-mod-source');
+    for (const name of ['three', 'four']) fs.cpSync(source, path.join(multiSource, name), { recursive: true });
+    const batch = await handlers.get('batch:add-mods')({ sender: { send() {} } }, { items: [
+      { characterName: 'UI', filePath: source, modName: 'one' },
+      { characterName: 'UI', filePath: source, modName: 'two' },
+      { characterName: 'UI', filePath: multiSource, modName: 'multiple', installAsMultipleMods: true }
+    ] });
+    assert.deepEqual(batch.results.map(result => result.success), [true, true, true]);
+    assert.deepEqual(prepare.mock.calls.map(call => path.basename(call.arguments[0])).sort(), ['DISABLED_four', 'DISABLED_one', 'DISABLED_single', 'DISABLED_three', 'DISABLED_two']);
+    assert.deepEqual(notify.mock.calls.map(call => [call.arguments[1].reason, call.arguments[1].resourcesChanged]), [['mod-import', false], ['batch-import', false]]);
+    assert.equal(sync.mock.callCount(), 0);
+
+    sync.mock.mockImplementation(() => null);
+    const integratedSource = path.join(profile, 'integrated-source');
+    fs.cpSync(source, path.join(integratedSource, 'Mods', 'UI', 'bundled'), { recursive: true });
+    const characterLibrary = path.dirname(imported.targetPath);
+    const oldBackup = path.join(characterLibrary, '.qaqm-replacebak-fixture', 'old-active');
+    fs.mkdirSync(oldBackup, { recursive: true });
+    fs.writeFileSync(path.join(oldBackup, 'old.png'), 'old active resource');
+    const integrated = await handlers.get('batch:add-mods')({ sender: { send() {} } }, { items: [
+      { characterName: 'UI', filePath: integratedSource, expectedIntegratedPackage: true }
+    ] });
+    assert.equal(integrated.results[0].success, true, integrated.results[0].error);
+    assert.equal(fs.existsSync(path.join(characterLibrary, 'DISABLED_bundled')), true);
+    assert.equal(fs.existsSync(path.join(characterLibrary, 'old-active', 'old.png')), true);
+    assert.equal(sync.mock.callCount(), 1, 'Recovery of an active Mod syncs once at the end of the batch');
   } finally {
     childProcess.spawn = originalSpawn;
     Module._load = originalLoad;

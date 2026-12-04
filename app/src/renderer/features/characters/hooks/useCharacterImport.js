@@ -541,7 +541,9 @@ export function useCharacterImport({
       const integratedStats = (result.results || []).find(
         (item) => item.success && item.integratedPackage,
       );
-      if (importedIntegrated) {
+      if (modResult.preparationWarnings?.length) {
+        setToast({ type: "warning", message: t("arknights.importBundlesDeferred", { error: modResult.preparationWarnings[0].error }) });
+      } else if (importedIntegrated) {
         setToast({
           type: "success",
           message: t("characters.import.integratedInstalled", {

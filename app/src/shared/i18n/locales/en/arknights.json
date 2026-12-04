@@ -1,6 +1,8 @@
 {
   "description": "Arknights PC · Operator Mods, open-source loading and resource conversion",
   "tools": "Diagnose, repair and convert",
+  "preparingImportedBundles": "Building AssetBundles for imported Mods…",
+  "importBundlesDeferred": "Imported, but some Mods could not be prepared. {{error}}",
   "cursor": {
     "title": "Mouse cursor",
     "useSystem": "Use system cursor",
@@ -156,6 +158,23 @@
     "textConfigConflict": "This Mod already uses mod.ini for another type"
   },
   "abPath": "AB path",
+  "abRepair": {
+    "title": "Repair AB paths",
+    "hint": "Scan the mod library and update each original mod.ini to point to matching bundles with six-character hexadecimal suffixes in the current game manifest.",
+    "run": "Scan and repair",
+    "working": "Scanning and repairing AB paths…",
+    "done": "Repaired {{mappings}} AB mappings across {{mods}} mods.",
+    "none": "No AB mappings were repaired.",
+    "skipped": "{{count}} skipped",
+    "manifestMissing": "No local game resource manifest was found. Update the game resources first.",
+    "manifestInvalid": "The current game resource manifest could not be read.",
+    "invalidConfig": "This mod.ini could not be updated safely.",
+    "reasons": {
+      "ambiguous": "The current manifest has multiple matching targets",
+      "missing": "The matching new bundle is not installed",
+      "duplicate": "Another mapping in this mod already points to the same target"
+    }
+  },
   "abFolder": "Select the game AB folder (match files by name)",
   "abFileMissing": "No matching name: select the game AB file for {{file}}",
   "abFileAmbiguous": "No unique match: select the game AB file for {{file}}",

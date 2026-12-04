@@ -2,7 +2,7 @@ import { renderModDetails, renderHotkeys } from "./details.js";
 import { renderModCards } from "./mod-cards.js";
 import { collectModTags } from "../lib/modPresentation.js";
 import { collectionSelectionKey, readCollectionSelections, saveCollectionSelection } from "../lib/collectionSelection.js";
-import { getAppearanceSectionStorageKey, getModViewPreferenceStorageKey, readModViewPreferences } from "../features/mods/model/modHelpers.js";
+import { getAppearanceSectionStorageKey, normalizeModViewPreferences } from "../features/mods/model/modHelpers.js";
 import { getSectionName, getSectionId } from "../features/mods/model/appearanceSections.js";
 import { t } from "../../shared/i18n/index.mjs";
 import "./controls.css";
@@ -19,6 +19,7 @@ import {
   buildOverlayCollectionView,
 } from "./collections.js";
 import { initializeRendererI18n } from "../../shared/i18n/renderer.mjs";
+normalizeModViewPreferences();
 document.body.innerHTML = renderLayout();
 initializeRendererI18n(window.overlayApi);
 let selectedChar = null;
@@ -51,7 +52,6 @@ let activityRefreshPromise = null;
 let activityOpenRequest = 0;
 let activityEpoch = 0;
 let charactersGameId = null;
-let overlayExclusive = false;
 let togglingMod = "";
 // Keep display preferences across game sessions.
 let overlayViewMode = (() => {
@@ -352,11 +352,6 @@ function focusNextEnabledMod() {
           targetModName: targetMod.name,
         }),
   );
-}
-function syncExclusiveUI() {
-  document
-    .getElementById("exclusiveBtn")
-    .classList.toggle("active", !!overlayExclusive);
 }
 function syncOverlayCollectionsUI() {
   const btn = document.getElementById("overlayCollectionBtn");
@@ -1117,31 +1112,13 @@ syncViewModeUI();
 
 // ===== Sort bar =====
 document.querySelectorAll(".sort-btn[data-sort]").forEach((btn) => {
-  if (btn.id === "exclusiveBtn") {
-    btn.addEventListener("click", () => {
-      overlayExclusive = !overlayExclusive;
-      try {
-        localStorage.setItem(
-          getModViewPreferenceStorageKey(charactersGameId, selectedChar),
-          JSON.stringify({ ...readModViewPreferences(getModViewPreferenceStorageKey(charactersGameId, selectedChar)), exclusiveMode: overlayExclusive, selectionModeVersion: 2 }),
-        );
-      } catch {}
-      syncExclusiveUI();
-      showToast(
-        overlayExclusive
-          ? t("overlay.selection.singleEnabled")
-          : t("overlay.selection.multiple"),
-      );
-    });
-  } else {
-    btn.addEventListener("click", () => {
-      overlaySortMethod = btn.dataset.sort;
-      document
-        .querySelectorAll(".sort-btn[data-sort]:not(#exclusiveBtn)")
-        .forEach((b) => b.classList.toggle("active", b === btn));
-      if (selectedChar) renderMods();
-    });
-  }
+  btn.addEventListener("click", () => {
+    overlaySortMethod = btn.dataset.sort;
+    document
+      .querySelectorAll(".sort-btn[data-sort]")
+      .forEach((b) => b.classList.toggle("active", b === btn));
+    if (selectedChar) renderMods();
+  });
 });
 function getSectionMods() {
   return currentMods.filter(mod => (mod.appearanceSectionId || "base") === activeAppearanceSectionId);
@@ -1210,10 +1187,6 @@ window.addEventListener("storage", event => {
   if (event.key === getAppearanceSectionStorageKey(charactersGameId, selectedChar) && appearanceSections.some(section => getSectionId(section) === event.newValue)) {
     activeAppearanceSectionId = event.newValue;
     renderMods();
-  }
-  if (event.key === getModViewPreferenceStorageKey(charactersGameId, selectedChar)) {
-    overlayExclusive = readModViewPreferences(event.key).exclusiveMode;
-    syncExclusiveUI();
   }
   if (event.key === collectionSelectionKey(charactersGameId, selectedChar)) {
     overlayCollectionSelections = readCollectionSelections(charactersGameId, selectedChar);
@@ -1595,8 +1568,6 @@ async function selectChar(name) {
   }
   selectedChar = name;
   overlayCollectionSelections = readCollectionSelections(charactersGameId, name);
-  overlayExclusive = readModViewPreferences(getModViewPreferenceStorageKey(charactersGameId, name)).exclusiveMode;
-  syncExclusiveUI();
   selectedCharIndex = characters.findIndex((c) => c.name === name);
   renderCharChips();
   const active = document.querySelector(".char-chip.active");
@@ -1789,27 +1760,6 @@ function renderMods() {
           scrollTop: container.scrollTop,
         });
         overlayLastLocalChangeAt = Date.now();
-        if (overlayExclusive && !currentlyEnabled) {
-          for (const m of currentMods) {
-            if (m.name !== modName && m.enabled) {
-              const disableResult = await window.overlayApi.toggleMod(
-                selectedChar,
-                m.name,
-                false,
-              );
-              if (!disableResult.success) {
-                pendingFocusState = null;
-                showToast(
-                  disableResult.error ||
-                    t("overlay.mods.disableFailed", {
-                      mName: m.name,
-                    }),
-                );
-                return;
-              }
-            }
-          }
-        }
         const result = await window.overlayApi.toggleMod(
           selectedChar,
           modName,
@@ -1825,16 +1775,6 @@ function renderMods() {
           applyOptimisticModState(modName, {
             enabled: !currentlyEnabled,
           });
-          if (overlayExclusive && !currentlyEnabled) {
-            currentMods = currentMods.map((mod) =>
-              mod.name === modName
-                ? mod
-                : {
-                    ...mod,
-                    enabled: false,
-                  },
-            );
-          }
           renderMods();
           await loadMods(selectedChar, { silent: true, focusModName: modName });
           const actionLabel = !currentlyEnabled
@@ -2239,7 +2179,6 @@ window.overlayApi.onWindowShown(async (state) => {
     ?.classList.toggle("pin-active", isPinned);
   const request = ++activityOpenRequest;
   activityManualSelection = false;
-  syncExclusiveUI();
   hideCuteContextMenu();
   await overlayInitialization;
   if (request !== activityOpenRequest) return;
@@ -2300,5 +2239,4 @@ const overlayInitialization = Promise.all([
   loadCurrentHotkey(),
   loadOverlaySettings(),
 ]);
-syncExclusiveUI();
 syncOverlayCollectionsUI();

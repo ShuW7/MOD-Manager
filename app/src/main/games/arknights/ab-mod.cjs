@@ -3,23 +3,25 @@
 const fs = require("node:fs");
 const path = require("node:path");
 
+const { INSTALL, HOT, BUNDLE_PATH, logicalKey, physicalNames } = require("./ab-bundle-path.cjs");
+
 const TYPE = "assetbundle";
 const MAGIC = ["UnityFS", "UnityWeb", "UnityRaw"];
 
 function parseIni(text) {
-  const sections = {};
+  const sections = Object.create(null);
   let current = "";
   for (const line of String(text || "").split(/\r?\n/)) {
     const stripped = line.trim();
     if (!stripped || stripped.startsWith(";") || stripped.startsWith("#")) continue;
     if (stripped.startsWith("[") && stripped.endsWith("]")) {
       current = stripped.slice(1, -1).trim().toLowerCase();
-      sections[current] = sections[current] || {};
+      sections[current] ||= Object.create(null);
       continue;
     }
     const index = stripped.indexOf("=");
     if (index < 0) continue;
-    sections[current] = sections[current] || {};
+    sections[current] ||= Object.create(null);
     sections[current][stripped.slice(0, index).trim().toLowerCase()] = stripped.slice(index + 1).trim();
   }
   return sections;
@@ -28,7 +30,11 @@ function parseIni(text) {
 function readConfig(modDir) {
   const file = path.join(modDir, "mod.ini");
   if (!fs.existsSync(file)) return null;
-  const sections = parseIni(fs.readFileSync(file, "utf8"));
+  return parseConfig(fs.readFileSync(file, "utf8"), file);
+}
+
+function parseConfig(text, file) {
+  const sections = parseIni(text);
   const mod = sections.mod || {};
   if (String(mod.type || "").toLowerCase() !== TYPE) return null;
   const auto = !["0", "false", "no", "off"].includes(String(mod.auto_map_by_stem || "true").toLowerCase());
@@ -89,12 +95,15 @@ function keyRootRelative(gamePath, keyRoot) {
 
 function overlaySource(gamePath, relative) {
   const game = gameRoot(gamePath);
-  const marker = "arknights_data/streamingassets/ab/";
-  const lowered = relative.toLowerCase();
-  if (lowered.startsWith(marker)) {
-    const tail = relative.slice(marker.length).split("/").slice(1).join("/");
-    const candidate = path.join(game, "Arknights_Data", "PersistentData", "Bundles", ...tail.split("/"));
-    if (tail && fs.existsSync(candidate)) return candidate;
+  const match = BUNDLE_PATH.exec(relative);
+  if (match) {
+    for (const prefix of [INSTALL, HOT]) {
+      const exact = path.join(game, prefix, match[2]);
+      if (fs.statSync(exact, { throwIfNoEntry: false })?.isFile()) return exact;
+      const names = physicalNames(game, prefix, match[2]);
+      if (names.length) return names.length === 1 ? path.join(game, prefix, names[0]) : null;
+    }
+    return null;
   }
   const direct = path.join(game, ...relative.split("/"));
   return fs.existsSync(direct) ? direct : null;
@@ -113,7 +122,9 @@ function bundleTargets(gamePath, modDir, config) {
   return entries.map((file) => {
     const { key } = file;
     const relative = keyRoot + "/" + key;
-    return { ...file, key, target: relative.replace(/\/+/g, "/"), source: overlaySource(gamePath, relative) };
+    const source = overlaySource(gamePath, relative);
+    const target = source ? path.relative(gameRoot(gamePath), source).split(path.sep).join("/") : relative;
+    return { ...file, key, target, source };
   });
 }
 
@@ -164,17 +175,28 @@ function bundleKey(file, config) {
 function matchBundles(gamePath, modDir, config) {
   const directory = path.join(gameRoot(gamePath), keyRootRelative(gamePath, config.keyRoot));
   const targets = abFiles(directory, { bundleRoot: "" });
+  const game = gameRoot(gamePath);
+  const bundlePath = target => BUNDLE_PATH.exec(path.relative(game, target.path).split(path.sep).join("/"));
+  const installed = new Set();
+  for (const target of targets) {
+    const match = bundlePath(target);
+    if (match?.[1].toLowerCase() === INSTALL.toLowerCase()) installed.add(logicalKey(match[2]));
+  }
   const byPath = new Map(), byName = new Map();
   for (const target of targets) {
-    byPath.set(target.relative.toLowerCase(), target.path);
-    const name = path.basename(target.path).toLowerCase();
-    if (!byName.has(name)) byName.set(name, []);
-    byName.get(name).push(target.path);
+    const match = bundlePath(target);
+    if (match?.[1].toLowerCase() === HOT.toLowerCase() && installed.has(logicalKey(match[2]))) continue;
+    for (const [index, key] of [[byPath, target.relative], [byName, path.basename(target.path)]]) {
+      const logical = logicalKey(key);
+      if (!index.has(logical)) index.set(logical, []);
+      index.get(logical).push(target.path);
+    }
   }
   const entries = abFiles(modDir, config).map(file => {
     const key = bundleKey(file, config);
-    const exact = byPath.get(key.toLowerCase());
-    const candidates = exact ? [exact] : byName.get(path.basename(file.path).toLowerCase()) || [];
+    let candidates = byPath.get(logicalKey(key)) || byName.get(logicalKey(path.basename(key))) || [];
+    const exact = candidates.filter(candidate => path.basename(candidate).toLowerCase() === path.basename(key).toLowerCase());
+    if (exact.length && candidates.every(candidate => logicalKey(candidate) === logicalKey(exact[0]))) candidates = exact;
     return { ...file, key, target: candidates.length === 1 ? candidates[0] : null, ambiguous: candidates.length > 1 };
   });
   // Never silently let two Mod files overwrite the same game bundle.
@@ -221,4 +243,4 @@ function isAssetBundleFile(file) {
   } catch { return false; }
 }
 
-module.exports = { TYPE, parseIni, readConfig, abFiles, keyRootRelative, overlaySource, bundleTargets, commonBundleRoot, deriveConfig, matchBundles, mappedConfig, writeConfig, gameRoot, insideGame, isAssetBundleFile };
+module.exports = { TYPE, parseIni, parseConfig, readConfig, safeRelative, abFiles, bundleKey, keyRootRelative, overlaySource, bundleTargets, commonBundleRoot, deriveConfig, matchBundles, mappedConfig, writeConfig, gameRoot, insideGame, isAssetBundleFile };

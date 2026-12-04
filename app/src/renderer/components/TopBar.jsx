@@ -6,6 +6,7 @@ import { LaunchControls } from "./LaunchControls.jsx";
 import { WindowControls } from "./WindowControls.jsx";
 import { Icon } from "./Icon.jsx";
 import { useSortableOrder } from "../hooks/useSortableOrder.js";
+import { AbRepairDialog } from "../features/arknights/AbRepairDialog.jsx";
 
 const TopBar = React.memo(function TopBar({
   activeTab,
@@ -14,6 +15,7 @@ const TopBar = React.memo(function TopBar({
   currentCharacter,
   onHome,
 }) {
+  const [showAbRepair, setShowAbRepair] = React.useState(false);
   const [collapsed, setCollapsed] = React.useState(() => {
     try {
       return localStorage.getItem("qaqr.sidebar.collapsed") === "true";
@@ -126,6 +128,19 @@ const TopBar = React.memo(function TopBar({
             </button>
           ))}
           <div className="sidebar-nav-divider" />
+          {activeGame?.id === "arknights" && (
+            <button
+              type="button"
+              className="nav-item"
+              aria-haspopup="dialog"
+              aria-label={t("arknights.abRepair.title")}
+              title={t("arknights.abRepair.title")}
+              onClick={() => setShowAbRepair(true)}
+            >
+              <Icon name="link" size={21} className="nav-icon" />
+              <span className="nav-label">{t("arknights.abRepair.title")}</span>
+            </button>
+          )}
           <button
             type="button"
             className={`nav-item nav-settings ${activeTab === "settings" ? "active" : ""}`}
@@ -154,6 +169,7 @@ const TopBar = React.memo(function TopBar({
           <LaunchControls activeGame={activeGame} />
         </div>
       </aside>
+      {showAbRepair && <AbRepairDialog onClose={() => setShowAbRepair(false)} />}
     </>
   );
 });

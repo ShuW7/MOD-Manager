@@ -67,7 +67,6 @@
     "enableHint": "启用",
     "enabledStatus": "已启用",
     "disabledStatus": "已禁用",
-    "disableFailed": "关闭 {{mName}} 失败",
     "toggleFailed": "切换失败",
     "changed": "Mod 已变更，再试一次",
     "conflictNotice": "哈希冲突",
@@ -162,11 +161,6 @@
     "manageHint": "在系统设置 → Mod 状态管理中查看或删除",
     "toggleTitle": "保存此游戏的 Mod 状态",
     "restartHint": "修改后重启管理器和游戏"
-  },
-  "selection": {
-    "singleEnabled": "单选已开启",
-    "multiple": "已切换为多选",
-    "single": "单选"
   },
   "activity": {
     "noMarkers": "无可识别标记",

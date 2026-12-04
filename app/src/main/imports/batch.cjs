@@ -385,6 +385,7 @@ function registerIpc() {
   }) => {
     const results = [];
     const installedPaths = [];
+    const importedArknights = [];
     const gameId2 = gamesSettings.getActiveGameScopeId();
     charactersOrganization.organizeLegacyCharacterFoldersIfNeeded(gameId2);
     const batchItems = Array.isArray(items) ? items : [];
@@ -441,7 +442,7 @@ function registerIpc() {
         characterName = installTarget.characterName || characterName;
         modName = charactersSkins.assertSafeAppearancePathSegment(modName || "Mod", i18n.t("backend.validation.modName"));
         if (gameId2 === "arknights" && !item.installAsMultipleMods && !item.installAsIntegratedPackage && !item.expectedIntegratedPackage) {
-          const result = await importsLocal.importModFromLocalPath({ characterName, filePath: item.tempPath || filePath, modInfo: { ...item, name: modName }, gameIdOverride: gameId2 });
+          const result = await importsLocal.importModFromLocalPath({ characterName, filePath: item.tempPath || filePath, modInfo: { ...item, name: modName }, gameIdOverride: gameId2 }, { notify: false });
           results.push({ modName, characterName, ...result });
           completeBatchItem(idx, { modName, success: !!result.success });
           continue;
@@ -452,6 +453,7 @@ function registerIpc() {
         if (integratedSourcePath) {
           const integratedResult = await importsIntegrated.installIntegratedModsPackageIfPresent(integratedSourcePath, {
             cleanupSource: !!preparedPath,
+            notify: gameId2 !== "arknights",
             gameId: gameId2,
             appearanceRequest: item,
             appearanceCharacterName: characterName,
@@ -518,7 +520,8 @@ function registerIpc() {
             continue;
           }
           const installed = importsLocal.installMultipleModsFromRoot(multipleSourcePath, multipleCharPath, {
-            moveSource: !!preparedPath
+            moveSource: !!preparedPath,
+            disabled: gameId2 === "arknights"
           });
           installed.forEach(entry => {
             modsBackups.restorePersistBakFiles(entry.targetPath);
@@ -531,7 +534,10 @@ function registerIpc() {
               source: modsAppearance.extractRequestedAppearanceTarget(item).sectionId || modsAppearance.extractRequestedAppearanceTarget(item).skinId ? "explicit-batch" : "name-match"
             });
             entry.appearanceSectionId = appearance2.sectionId;
-            if (gameId2 === "arknights") entry.targetPath = require("../games/arknights/service.cjs").prepareImportedMod(entry.targetPath);
+            if (gameId2 === "arknights") {
+              entry.targetPath = require("../games/arknights/service.cjs").prepareImportedMod(entry.targetPath);
+              importedArknights.push(entry.targetPath);
+            }
             modsConflicts.clearConflictCache(characterName, gameId2);
             installedPaths.push(entry.targetPath);
           });
@@ -639,6 +645,7 @@ function registerIpc() {
         if (shouldInstallIntegrated) {
           const integratedResult = await importsIntegrated.installIntegratedModsPackageIfPresent(targetPath, {
             cleanupSource: true,
+            notify: gameId2 !== "arknights",
             gameId: gameId2,
             appearanceRequest: item,
             appearanceCharacterName: characterName,
@@ -680,6 +687,10 @@ function registerIpc() {
           gameId: gameId2,
           source: modsAppearance.extractRequestedAppearanceTarget(item).sectionId || modsAppearance.extractRequestedAppearanceTarget(item).skinId ? "explicit-batch" : "name-match"
         });
+        if (gameId2 === "arknights") {
+          targetPath = require("../games/arknights/service.cjs").prepareImportedMod(targetPath);
+          importedArknights.push(targetPath);
+        }
         installedPaths.push(targetPath);
         results.push({
           modName,
@@ -737,16 +748,25 @@ function registerIpc() {
       }
       if (gameId2 === gamesSettings.getActiveGameScopeId()) await overlayKeypress.ensureKeypressBridgeForActiveGame();
     } catch (_) {}
+    if (importedArknights.length) sendBatchProgress(completedProgress, { modName: i18n.t("arknights.preparingImportedBundles") });
+    const preparationWarnings = importedArknights.length
+      ? await require("../games/arknights/service.cjs").prebuildImportedMods(importedArknights)
+      : [];
+    preparationWarnings.push(...results.flatMap(item => item.preparationWarnings || []));
     const successfulResults = results.filter(item => item?.success);
     if (successfulResults.length > 0) {
+      // Integrated installs can recover legacy entries into enabled paths.
+      const onlyAddsDisabledMods = gameId2 === "arknights" && !batchItems.some(item => item.installAsIntegratedPackage || item.expectedIntegratedPackage);
       desktopNotifications.notifyCharacterListChanged("__all__", {
         gameId: gameId2,
         reason: "batch-import",
+        ...(onlyAddsDisabledMods ? { resourcesChanged: false } : {}),
         changedCharacterNames: Array.from(new Set(successfulResults.map(item => item?.characterName).filter(Boolean)))
       });
     }
     return {
-      results
+      results,
+      ...(preparationWarnings.length ? { preparationWarnings } : {})
     };
   });
 }

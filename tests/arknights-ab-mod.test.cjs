@@ -5,6 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const abMod = require('../app/src/main/games/arknights/ab-mod.cjs');
 const abPath = require('../app/src/main/games/arknights/ab-path.cjs');
+const abRepair = require('../app/src/main/games/arknights/ab-repair.cjs');
 const files = require('../app/src/main/games/arknights/files.cjs');
 const appearance = require('../app/src/main/games/arknights/appearance.cjs');
 const deployment = require('../app/src/main/games/arknights/deployment.cjs');
@@ -38,6 +39,106 @@ function writeBundle(file) {
   return file;
 }
 
+function writeAbManifest(f, names, hot = false) {
+  const root = path.join(f.game, 'Arknights_Data', hot ? 'PersistentData/Bundles' : 'StreamingAssets/AB/Windows');
+  fs.mkdirSync(root, { recursive: true });
+  fs.writeFileSync(path.join(root, 'hot_update_list.json'), JSON.stringify({ abInfos: names.map(name => ({ name })) }));
+  return root;
+}
+
+test('AB repair uses the hot manifest and converts automatic entries to explicit mappings once', t => {
+  const f = fixture(t);
+  const target = 'prefabs/shop/shopkeeper/';
+  const oldName = 'live_007_closre.ab';
+  const newName = 'live_007_closre.a415fe.ab';
+  fs.unlinkSync(path.join(f.bundledir, oldName));
+  writeBundle(path.join(f.bundledir, 'second.ab'));
+  writeBundle(path.join(f.mod, 'shopkeeper', 'second.ab'));
+  writeAbManifest(f, [target + oldName, target + 'second.ab']);
+  const hot = writeAbManifest(f, [target + newName, target + 'second.ab'], true);
+  writeBundle(path.join(hot, target, newName));
+  const file = path.join(f.mod, 'mod.ini');
+  fs.appendFileSync(file, '[map]\r\n  ; notes with = stay\r\nstale = ignored.ab\r\n[custom]\r\npriority = 12\r\n');
+  const mods = [{ name: 'shopkeeper', directory: f.mod }];
+
+  assert.deepEqual(abRepair.repairLibrary(f.exe, mods), { repairedMods: 1, repairedMappings: 1, issues: [] });
+  const config = abMod.readConfig(f.mod);
+  assert.equal(config.auto, false);
+  assert.deepEqual(config.map, { [newName]: 'shopkeeper/' + oldName, 'second.ab': 'shopkeeper/second.ab' });
+  assert.match(fs.readFileSync(file, 'utf8'), /; notes with = stay\r\n\[custom\]\r\npriority = 12/);
+  assert.ok(abMod.bundleTargets(f.exe, f.mod, config).every(entry => entry.source));
+  const contents = fs.readFileSync(file);
+  assert.deepEqual(abRepair.repairLibrary(f.exe, mods), { repairedMods: 0, repairedMappings: 0, issues: [] });
+  assert.deepEqual(fs.readFileSync(file), contents);
+});
+
+test('AB repair updates only matching map keys and reports ambiguous, missing and duplicate repairs', t => {
+  const f = fixture(t);
+  const prefix = 'prefabs/shop/shopkeeper/';
+  const file = path.join(f.mod, 'mod.ini');
+  const lines = [
+    '\uFEFF[mod]',
+    'type = assetbundle',
+    'key_root = Arknights_Data\\StreamingAssets\\AB\\Windows\\prefabs\\shop\\shopkeeper',
+    'auto_map_by_stem = false',
+    '[map]',
+    '  custom/live.abcdef   = Payload\\Custom.ab',
+    'ambiguous.ab = one.ab',
+    'missing.ab = two.ab',
+    'duplicate.ab = old.ab',
+    'duplicate.face00.ab = already.ab',
+    'elsewhere.ab = three.ab',
+    '[other]',
+    'whatever = retained',
+    '',
+  ];
+  fs.writeFileSync(file, lines.join('\n'));
+  const names = [prefix + 'custom/live.123456.ab', prefix + 'ambiguous.aaaaaa.ab', prefix + 'ambiguous.bbbbbb.ab',
+    prefix + 'missing.999999.ab', prefix + 'duplicate.face00.ab', 'other/elsewhere.000000.ab'];
+  const install = writeAbManifest(f, names);
+  for (const name of names.filter(name => !name.includes('missing'))) writeBundle(path.join(install, name));
+
+  const result = abRepair.repairLibrary(f.exe, [{ name: 'mixed', directory: f.mod }]);
+  assert.equal(result.repairedMappings, 1);
+  assert.deepEqual(result.issues.map(issue => issue.reason), ['ambiguous', 'missing', 'duplicate']);
+  lines[5] = '  custom/live.123456.ab   = Payload\\Custom.ab';
+  assert.equal(fs.readFileSync(file, 'utf8'), lines.join('\n'));
+});
+
+test('AB repair can remap a persistent-only config to an installed bundle and preserve other targets', t => {
+  const f = fixture(t);
+  const file = path.join(f.mod, 'mod.ini');
+  const prefix = 'prefabs/shop/shopkeeper/';
+  const installed = writeAbManifest(f, [prefix + 'live_007_closre.a415fe.ab', prefix + 'second.ab']);
+  writeBundle(path.join(installed, prefix, 'live_007_closre.a415fe.ab'));
+  const hot = writeAbManifest(f, [prefix + 'live_007_closre.a415fe.ab', prefix + 'second.ab'], true);
+  writeBundle(path.join(hot, prefix, 'second.ab'));
+  writeBundle(path.join(f.mod, 'shopkeeper', 'second.ab'));
+  fs.writeFileSync(file, `[mod]\ntype = assetbundle\nkey_root = Arknights_Data/PersistentData/Bundles/${prefix}\nbundle_root = shopkeeper\n`);
+
+  const report = abRepair.repairLibrary(f.exe, [{ name: 'overlay', directory: f.mod }]);
+  assert.deepEqual(report, { repairedMods: 1, repairedMappings: 1, issues: [] });
+  const config = abMod.readConfig(f.mod);
+  assert.equal(config.keyRoot, 'Arknights_Data');
+  assert.deepEqual(abMod.bundleTargets(f.exe, f.mod, config).map(entry => entry.source.toLowerCase()).sort(), [
+    path.join(hot, prefix, 'second.ab'),
+    path.join(installed, prefix, 'live_007_closre.a415fe.ab'),
+  ].map(file => file.toLowerCase()).sort());
+});
+
+test('AB repair targets the downloaded copy explicitly for map keys spanning both roots', t => {
+  const f = fixture(t);
+  fs.unlinkSync(path.join(f.bundledir, 'live_007_closre.ab'));
+  const key = 'StreamingAssets/AB/Windows/prefabs/shop/shopkeeper/live_007_closre.ab';
+  const file = path.join(f.mod, 'mod.ini');
+  const name = 'prefabs/shop/shopkeeper/live_007_closre.a415fe.ab';
+  const hot = writeAbManifest(f, [name], true);
+  writeBundle(path.join(hot, name));
+  fs.writeFileSync(file, `[mod]\ntype = assetbundle\nkey_root = Arknights_Data\nauto_map_by_stem = false\n[map]\n${key} = shopkeeper/live_007_closre.ab\n`);
+  assert.equal(abRepair.repairLibrary(f.exe, [{ name: 'overlay', directory: f.mod }]).repairedMappings, 1);
+  assert.match(fs.readFileSync(file, 'utf8'), /PersistentData\/Bundles\/prefabs\/shop\/shopkeeper\/live_007_closre\.a415fe\.ab = shopkeeper\/live_007_closre\.ab/);
+});
+
 function selections(...paths) {
   const calls = [];
   return {
@@ -50,6 +151,27 @@ function selections(...paths) {
     },
   };
 }
+
+test('portrait copies across both roots select and repair to the installed filename', async t => {
+  const f = fixture(t);
+  const old = 'spritepack/char_portrait_12.ab';
+  const current = 'spritepack/char_portrait_12.fb4931.ab';
+  const installed = writeBundle(path.join(writeAbManifest(f, [current]), current));
+  writeBundle(path.join(writeAbManifest(f, [old], true), old));
+  writeBundle(path.join(f.mod, 'shopkeeper', path.basename(old)));
+  const dialog = selections(path.join(f.game, 'Arknights_Data'));
+  const selected = await abPath.selectConfig(f.exe, f.mod, dialog);
+  assert.equal(dialog.calls.length, 1);
+  assert.ok(abMod.bundleTargets(f.exe, f.mod, selected).some(item => item.source === installed));
+  const file = path.join(f.mod, 'mod.ini');
+  fs.writeFileSync(file, `[mod]\ntype = assetbundle\nkey_root = Arknights_Data/PersistentData/Bundles\nauto_map_by_stem = false\n[map]\n${old} = shopkeeper/char_portrait_12.ab\n`);
+  const mods = [{ name: 'portrait', directory: f.mod }];
+  assert.deepEqual(abRepair.repairLibrary(f.exe, mods), { repairedMods: 1, repairedMappings: 1, issues: [] });
+  const config = abMod.readConfig(f.mod);
+  assert.deepEqual(Object.keys(config.map), ['streamingassets/ab/windows/' + current]);
+  assert.equal(abMod.bundleTargets(f.exe, f.mod, config)[0].source.toLowerCase(), installed.toLowerCase());
+  assert.equal(abRepair.repairLibrary(f.exe, mods).repairedMappings, 0);
+});
 
 test('assetbundle mod.ini is parsed and mapped by relative bundle path', t => {
   const f = fixture(t);

@@ -30,8 +30,10 @@ const persistMigration = require("../persist/migration.cjs");
 const persistTracking = require("../persist/tracking.cjs");
 const systemFiles = require("../system/files.cjs");
 const systemWindows = require("../system/windows.cjs");
-function getAvailableModFolderName(characterPath, preferredName) {
-  const baseName = charactersSkins.assertSafeAppearancePathSegment(String(preferredName || "Mod").trim() || "Mod", i18n.t("backend.validation.modName"));
+function getAvailableModFolderName(characterPath, preferredName, { disabled = false } = {}) {
+  const rawName = String(preferredName || "Mod").trim();
+  const cleanName = disabled ? rawName.replace(/^(?:DISABLED?_)+/i, "") : rawName;
+  const baseName = charactersSkins.assertSafeAppearancePathSegment(cleanName || "Mod", i18n.t("backend.validation.modName"));
   for (let index = 0; index < 1e3; index++) {
     const candidateName = index === 0 ? baseName : `${baseName} (${index})`;
     const enabledPath = path.join(characterPath, candidateName);
@@ -39,7 +41,7 @@ function getAvailableModFolderName(characterPath, preferredName) {
     if (!fs.existsSync(enabledPath) && !fs.existsSync(disabledPath)) {
       return {
         name: candidateName,
-        path: enabledPath,
+        path: disabled ? disabledPath : enabledPath,
         duplicate: index > 0,
         duplicateOf: baseName
       };
@@ -64,7 +66,8 @@ function listMultiModChildren(sourceRoot) {
   }
 }
 function installMultipleModsFromRoot(sourceRoot, characterPath, {
-  moveSource = false
+  moveSource = false,
+  disabled = false
 } = {}) {
   const children = listMultiModChildren(sourceRoot);
   if (children.length < 2) {
@@ -72,7 +75,7 @@ function installMultipleModsFromRoot(sourceRoot, characterPath, {
   }
   const installed = [];
   for (const child of children) {
-    const availableTarget = getAvailableModFolderName(characterPath, child.name);
+    const availableTarget = getAvailableModFolderName(characterPath, child.name, { disabled });
     if (moveSource) {
       systemFiles.moveDirectoryWithFallback(child.sourcePath, availableTarget.path);
     } else {
@@ -81,7 +84,7 @@ function installMultipleModsFromRoot(sourceRoot, characterPath, {
       });
     }
     installed.push({
-      modName: path.basename(availableTarget.path),
+      modName: availableTarget.name,
       sourcePath: child.sourcePath,
       targetPath: availableTarget.path,
       duplicate: availableTarget.duplicate,
@@ -99,11 +102,12 @@ async function importModFromLocalPath({
   installAsIntegratedPackage = false,
   appearanceSectionId = null,
   characterSkinId = null
-}) {
+}, { notify = true } = {}) {
   let targetPath = null;
   characterName = String(characterName || "").trim() || "UI";
   try {
     const gameId2 = gameIdOverride || gamesSettings.getActiveGameScopeId();
+    const startsDisabled = gameId2 === "arknights";
     const appearanceRequest = {
       ...modInfo,
       ...(appearanceSectionId ? {
@@ -123,10 +127,9 @@ async function importModFromLocalPath({
       };
     }
     const cleanModName = charactersSkins.assertSafeAppearancePathSegment(String(modInfo.name || archivesNames.getModArchiveName(filePath)).trim().replace(/^DISABLED?_/i, ""), i18n.t("backend.validation.modName"));
-    const availableTarget = getAvailableModFolderName(charPath, cleanModName);
+    const availableTarget = getAvailableModFolderName(charPath, cleanModName, { disabled: startsDisabled });
     targetPath = availableTarget.path;
-    const disabledPath = path.join(charPath, `DISABLED_${cleanModName}`);
-    if (!allowDuplicateRename && (fs.existsSync(path.join(charPath, cleanModName)) || fs.existsSync(disabledPath))) {
+    if (!allowDuplicateRename && availableTarget.duplicate) {
       return {
         error: i18n.t("backend.imports.local.modWithThisNameAlreadyExists")
       };
@@ -140,12 +143,11 @@ async function importModFromLocalPath({
       coreLogger.logger.info("[Disguise] Detected disguised MP4 mod, extracting with decryption...");
       const realModName = await archivesDisguised.extractDisguisedMp4(filePath, targetPath);
       coreLogger.logger.info(`[Disguise] realModName="${realModName}", cleanModName="${availableTarget.name}", targetPath="${targetPath}"`);
-      if (realModName && realModName !== path.basename(targetPath)) {
-        const realTarget = getAvailableModFolderName(charPath, realModName);
+      if (realModName && realModName !== availableTarget.name) {
+        const realTarget = getAvailableModFolderName(charPath, realModName, { disabled: startsDisabled });
         const realTargetPath = realTarget.path;
-        const realDisabledPath = path.join(charPath, `DISABLED_${realModName}`);
-        coreLogger.logger.info(`[Disguise] Checking rename: realTargetPath="${realTargetPath}" exists=${fs.existsSync(realTargetPath)}, disabledExists=${fs.existsSync(realDisabledPath)}`);
-        if (allowDuplicateRename || !fs.existsSync(realTargetPath) && !fs.existsSync(realDisabledPath)) {
+        coreLogger.logger.info(`[Disguise] Checking rename: realTargetPath="${realTargetPath}" duplicate=${realTarget.duplicate}`);
+        if ((realTarget.duplicateOf || realTarget.name) !== availableTarget.name && (allowDuplicateRename || !realTarget.duplicate)) {
           try {
             fs.renameSync(targetPath, realTargetPath);
             targetPath = realTargetPath;
@@ -224,19 +226,27 @@ async function importModFromLocalPath({
     }
     const appearance = modsAppearance.assignInstalledModAppearance({
       characterName: canonicalCharacterName,
-      modName: path.basename(targetPath),
+      modName: startsDisabled ? path.basename(targetPath).replace(/^DISABLED_/i, "") : path.basename(targetPath),
       modDir: targetPath,
       requested: appearanceRequest,
       gameId: gameId2,
       source: modsAppearance.extractRequestedAppearanceTarget(appearanceRequest).sectionId || modsAppearance.extractRequestedAppearanceTarget(appearanceRequest).skinId ? "explicit-install" : "name-match"
     });
-    if (gameId2 === "arknights") targetPath = require("../games/arknights/service.cjs").prepareImportedMod(targetPath);
+    let preparationWarnings;
+    if (startsDisabled) {
+      const arknights = require("../games/arknights/service.cjs");
+      targetPath = arknights.prepareImportedMod(targetPath);
+      preparationWarnings = await arknights.prebuildImportedMods([targetPath]);
+    }
     modsConflicts.clearConflictCache(canonicalCharacterName, gameId2);
-    desktopNotifications.notifyCharacterListChanged(canonicalCharacterName, {
-      gameId: gameId2,
-      modName: path.basename(targetPath),
-      reason: "mod-import"
-    });
+    if (notify) {
+      desktopNotifications.notifyCharacterListChanged(canonicalCharacterName, {
+        gameId: gameId2,
+        modName: path.basename(targetPath),
+        reason: "mod-import",
+        ...(startsDisabled ? { resourcesChanged: false } : {})
+      });
+    }
     return {
       success: true,
       modMode: gameId2 === "arknights" ? "m4a" : "d3d",
@@ -245,7 +255,8 @@ async function importModFromLocalPath({
       targetPath,
       appearanceSectionId: appearance.sectionId,
       renamedDueToDuplicate: availableTarget.duplicate,
-      duplicateOf: availableTarget.duplicate ? availableTarget.duplicateOf : null
+      duplicateOf: availableTarget.duplicate ? availableTarget.duplicateOf : null,
+      ...(preparationWarnings?.length ? { preparationWarnings } : {})
     };
   } catch (error) {
     coreLogger.logger.error("add-mod error:", error);

@@ -1,6 +1,8 @@
 {
   "description": "明日方舟 PC · 干员 Mod 管理、开源加载与资源转换",
   "tools": "诊断、修复与转 PC",
+  "preparingImportedBundles": "正在为导入的 MOD 生成 AB 包…",
+  "importBundlesDeferred": "已导入，部分 MOD 的 AB 包未生成。{{error}}",
   "cursor": {
     "title": "鼠标光标",
     "useSystem": "使用系统光标",
@@ -156,6 +158,23 @@
     "textConfigConflict": "该 MOD 的 mod.ini 已被其他类型占用"
   },
   "abPath": "AB 路径",
+  "abRepair": {
+    "title": "自动修复 AB 路径",
+    "hint": "扫描 MOD 库，根据当前游戏清单，把旧目标替换为对应的六位后缀包，并将映射写入原 mod.ini。",
+    "run": "扫描并修复",
+    "working": "正在扫描并修复 AB 路径…",
+    "done": "已修复 {{mods}} 个 MOD 的 {{mappings}} 条 AB 映射。",
+    "none": "没有修复任何 AB 映射。",
+    "skipped": "跳过 {{count}} 项",
+    "manifestMissing": "找不到本机游戏资源清单，请先更新游戏资源。",
+    "manifestInvalid": "无法读取当前游戏资源清单。",
+    "invalidConfig": "无法安全更新此 mod.ini。",
+    "reasons": {
+      "ambiguous": "当前清单中有多个对应目标",
+      "missing": "对应的新包尚未安装",
+      "duplicate": "此 MOD 的另一条映射已指向同一目标"
+    }
+  },
   "abFolder": "选择游戏 AB 文件夹（自动匹配同名文件）",
   "abFileMissing": "未找到同名文件，请为 {{file}} 选择对应的游戏 AB 文件",
   "abFileAmbiguous": "无法唯一匹配，请为 {{file}} 选择对应的游戏 AB 文件",

@@ -94,8 +94,6 @@ export function ModLibraryPanel({
   viewMode,
   characterName,
   activeAppearanceSectionName,
-  exclusiveMode,
-  toggleExclusiveMode,
   localCollectionsEnabled,
   toggleLocalCollectionsEnabled,
   toggleViewMode,
@@ -315,14 +313,6 @@ export function ModLibraryPanel({
             {batchMode
               ? t("mods.library.exitSelectMode")
               : t("mods.library.selectMode")}
-          </button>
-          <button
-            className={`chip sort-option ${exclusiveMode ? "active" : ""}`}
-            onClick={toggleExclusiveMode}
-            aria-pressed={exclusiveMode}
-            title={t("mods.library.singleSelectHint")}
-          >
-            {t("mods.library.singleSelect")}
           </button>
           <button
             className={`chip sort-option local-collection-toggle ${localCollectionsEnabled ? "active" : ""}`}

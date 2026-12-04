@@ -8,27 +8,29 @@ const electron = require("electron");
 const i18n = require("../../../shared/i18n/core.cjs");
 const files = require("./files.cjs");
 const deployment = require("./deployment.cjs");
+const { createBundleCache } = require("./mod-bundle-cache.cjs");
 const settings = require("../settings.cjs");
 const directories = require("../../characters/directories.cjs");
 const hidden = require("../../characters/hidden.cjs");
 const sourceComponent = require("./component.cjs");
 const abMod = require("./ab-mod.cjs");
 const abPath = require("./ab-path.cjs");
+const abRepair = require("./ab-repair.cjs");
 const textConfig = require("./text-config.cjs");
 const dumpSettings = require("./dump-settings.cjs");
 const storage = require("./storage.cjs");
 const { getDataRoot } = require("../../runtime/data-paths.cjs");
 const configStore = require("../../config/store.cjs");
+const { logger } = require("../../core/logger.cjs");
 
 const GAME = "arknights";
-const BUILD_STATE = ".qaqr-build-state.json";
 let lastSync = null;
 let processing = false;
 let pendingSync = false;
 let lastSignature = "";
 const reports = new Map();
 const initializedLibraries = new Set();
-const generatedFingerprintMemo = {};
+const bundleCache = createBundleCache({ runWorker });
 
 function paths() {
   const game = settings.getGameById(GAME);
@@ -44,8 +46,8 @@ function validateLibrary(library, gamePath = paths().gamePath) {
   if (!library || !path.isAbsolute(library)) throw Error(i18n.t("arknights.errors.invalidPath"));
   files.assertOutsideGame(library, gamePath);
   if (gamePath && files.inside(path.dirname(gamePath), library)) throw Error(i18n.t("arknights.errors.gameWrite"));
-  const { destination, bundleRoot } = paths();
-  if ([destination, bundleRoot].some(dir => files.inside(library, dir) || files.inside(dir, library))) throw Error(i18n.t("arknights.errors.overlap"));
+  const { root, destination, bundleRoot } = paths();
+  if ([destination, bundleRoot, path.join(root, "Mod-Bundles")].some(dir => files.inside(library, dir) || files.inside(dir, library))) throw Error(i18n.t("arknights.errors.overlap"));
   return library;
 }
 function initialize() {
@@ -82,16 +84,18 @@ function conflictApprovals(extra = []) {
   const stored = configStore.currentConfig.arknightsConflictApprovals?.[key];
   return { key, ids: [...new Set([...(Array.isArray(stored) ? stored : []), ...extra])] };
 }
-function sync({ force = false, changedModPath = "", confirmedConflictIds = [] } = {}) {
+function sync({ force = false, changedModPath = "", confirmedConflictIds = [] } = {}, entries) {
   const p = paths();
   initialize();
   try {
-    const entries = enabledEntries();
+    entries ??= enabledEntries();
     const approvedConflictIds = conflictApprovals(confirmedConflictIds).ids;
     const inspected = deployment.inspectEntries(entries);
-    const planned = deployment.validatePlan(inspected, approvedConflictIds);
-    const signature = JSON.stringify([p.library, p.destination, ...planned.map(entry => [entry.path, ...[...entry.resources, ...entry.manifests, ...(entry.bundles || [])].map(file => [file.relative, file.size, file.mtimeMs])])]);
-    if (!force && !changedModPath && lastSync?.success && signature === lastSignature && fs.existsSync(p.destination)) return lastSync;
+    const signature = JSON.stringify([p.library, p.destination, ...inspected.planned.map(entry => [entry.path, ...[...entry.resources, ...entry.manifests, ...entry.bundles].map(file => [file.relative, file.dev, file.ino, file.size, file.mtimeMs])])]);
+    if (!force && !changedModPath && lastSync?.success && signature === lastSignature && fs.existsSync(path.join(p.destination, deployment.MARKER))) {
+      deployment.validatePlan(inspected, approvedConflictIds);
+      return lastSync;
+    }
     const { sources: _sources, approvedResourcePairs: _pairs, modOrder: _order, ...summary } = deployment.deploy({ ...p, entries, changedModPath, approvedConflictIds }, inspected);
     lastSync = { success: true, ...summary };
     lastSignature = signature;
@@ -128,74 +132,49 @@ function status() {
   const p = paths();
   return { success: true, ...p, ...sourceComponent.state(), sync: lastSync, migrationError: configStore.currentConfig.arknightsMigrationError || "" };
 }
-function generatedFingerprint(root) {
-  return files.fingerprint(root, { maxBytes: 64 * 1024 * 1024 * 1024, maxFiles: 100000 }, generatedFingerprintMemo);
+async function prebuildImportedMods(modPaths) {
+  const p = paths();
+  if (!modPaths.length || !p.gamePath || !fs.existsSync(p.gamePath)) return [];
+  const entries = modPaths.map(modPath => ({
+    path: modPath,
+    name: path.basename(modPath).replace(files.DISABLED, ""),
+    characterIds: characterIds(path.basename(path.dirname(modPath))),
+  }));
+  try {
+    const { errors } = await bundleCache.prepareMods(p, entries, { deferred: true });
+    for (const [mod, error] of errors) logger.warn("Arknights import bundle preparation deferred", { mod, error });
+    return [...errors].map(([path, error]) => ({ path, error }));
+  } catch (error) {
+    logger.warn("Arknights import bundle preparation deferred", error.message);
+    return entries.map(entry => ({ path: entry.path, error: error.message }));
+  }
 }
-function componentFingerprint() {
-  return crypto.createHash("sha256").update(JSON.stringify(sourceComponent.packageInfo().manifest)).digest("hex");
-}
-async function prepareLoader() {
+
+async function prepareBundles() {
+  const started = performance.now();
   const p = paths();
   if (!p.gamePath || !/^Arknights\.exe$/i.test(path.basename(p.gamePath)) || !fs.existsSync(p.gamePath)) throw Error(i18n.t("arknights.errors.gameMissing"));
   if ((await sourceComponent.runNative(["--status"])).running) throw Error(i18n.t("arknights.errors.gameRunning"));
-  sync();
-  const fingerprint = generatedFingerprint(p.destination);
-  const componentHash = componentFingerprint();
-  const stage = path.join(p.root, `bundle-build-${crypto.randomUUID()}`);
-  const previous = path.join(p.root, "PC-Bundles.previous");
-  files.assertOutsideGame(stage, p.gamePath);
-  files.assertOutsideGame(p.bundleRoot, p.gamePath);
-  files.assertOutsideGame(previous, p.gamePath);
-  // Drop stale staging trees left by an interrupted build.
+  const entries = enabledEntries();
+  sync({}, entries);
+  const result = await bundleCache.publish(p, entries);
+  logger.info("Arknights bundle routes prepared", { bundleCount: result.bundleCount, cached: result.cached, elapsedMs: Math.round(performance.now() - started) });
+  return result;
+}
+async function prepareLoader() {
+  if (processing) throw Error(i18n.t("arknights.errors.busy"));
+  processing = true;
   try {
-    for (const entry of fs.readdirSync(p.root, { withFileTypes: true })) {
-      if (!entry.isDirectory() || !entry.name.startsWith("bundle-build-")) continue;
-      fs.rmSync(path.join(p.root, entry.name), { recursive: true, force: true });
-    }
-  } catch {}
-  for (const dir of [p.bundleRoot, previous]) if (fs.existsSync(dir) && !fs.existsSync(path.join(dir, ".qaqr-generated"))) throw Error(i18n.t("arknights.errors.unowned"));
-  const cacheFile = path.join(p.bundleRoot, BUILD_STATE);
-  if (fs.existsSync(cacheFile)) {
-    try {
-      files.assertNoLinks(cacheFile);
-      const cached = JSON.parse(fs.readFileSync(cacheFile, "utf8"));
-      if (cached.schemaVersion === 1 && cached.resourceFingerprint === fingerprint && cached.componentFingerprint === componentHash && cached.gamePath === p.gamePath) {
-        const manifest = path.join(p.bundleRoot, "manifest.tsv");
-        await sourceComponent.runNative(["--check", "--manifest", manifest]);
-        // A cached bundle tree is authoritative; an old rollback copy is stale.
-        try { if (fs.existsSync(previous)) fs.rmSync(previous, { recursive: true, force: true }); } catch {}
-        return { success: true, path: sourceComponent.resolveFile("loader/ArkLoader.exe"), manifest, bundleCount: cached.bundleCount, resourceCount: cached.resourceCount, experimental: true, cached: true };
-      }
-    } catch { /* A stale cache is rebuilt from current PC originals. */ }
-  }
-  let moved = false;
-  try {
-    const built = await runWorker({ action: "build-bundles", source: p.destination, gamePath: p.gamePath, output: stage, characterIds: [...new Set(enabledEntries().flatMap(entry => entry.characterIds || []))] });
-    if (generatedFingerprint(p.destination) !== fingerprint) throw Error(i18n.t("arknights.errors.changed"));
-    await sourceComponent.runNative(["--check", "--manifest", path.join(stage, "manifest.tsv")]);
-    fs.writeFileSync(path.join(stage, "bundle-index.json"), JSON.stringify({ schemaVersion: 1, bundles: built.bundles }));
-    fs.writeFileSync(path.join(stage, ".qaqr-generated"), "arknights-bundles-v1");
-    fs.writeFileSync(path.join(stage, BUILD_STATE), JSON.stringify({ schemaVersion: 1, resourceFingerprint: fingerprint, componentFingerprint: componentHash, gamePath: p.gamePath, bundleCount: built.bundleCount, resourceCount: built.resourceCount }));
-    if (fs.existsSync(previous)) fs.rmSync(previous, { recursive: true });
-    if (fs.existsSync(p.bundleRoot)) { files.renameDirectory(p.bundleRoot, previous); moved = true; }
-    files.renameDirectory(stage, p.bundleRoot);
-    // The new bundle tree is committed; do not retain a second full copy.
-    try { if (fs.existsSync(previous)) fs.rmSync(previous, { recursive: true, force: true }); } catch {}
-    return { success: true, path: sourceComponent.resolveFile("loader/ArkLoader.exe"), manifest: path.join(p.bundleRoot, "manifest.tsv"), bundleCount: built.bundleCount, resourceCount: built.resourceCount, experimental: true };
-  } catch (error) {
-    if (moved && !fs.existsSync(p.bundleRoot)) files.renameDirectory(previous, p.bundleRoot);
-    throw error;
-  } finally {
-    if (fs.existsSync(stage)) fs.rmSync(stage, { recursive: true, force: true });
-  }
+    const prepared = await prepareBundles();
+    return { ...prepared, path: sourceComponent.resolveFile("loader/ArkLoader.exe") };
+  } finally { finishProcessing(); }
 }
 async function launch() {
   if (processing) throw Error(i18n.t("arknights.errors.busy"));
   processing = true;
   try {
-    const prepared = await prepareLoader();
-    const result = await sourceComponent.runNative(["--launch", "--manifest", prepared.manifest]);
-    return result;
+    const prepared = await prepareBundles();
+    return await sourceComponent.runNative(["--launch", "--manifest", prepared.manifest]);
   } finally { finishProcessing(); }
 }
 function runWorker(payload) {
@@ -208,7 +187,7 @@ function runWorker(payload) {
     let size = 0;
     let failed = false;
     const fail = error => { if (!failed) { failed = true; clearTimeout(timeout); child.kill(); reject(error); } };
-    const timeout = setTimeout(() => fail(Error(i18n.t("arknights.errors.timeout"))), payload.action === "build-bundles" ? 60 * 60 * 1000 : 180000);
+    const timeout = setTimeout(() => fail(Error(i18n.t("arknights.errors.timeout"))), ["build-bundles", "prepare-mods", "compose-bundles"].includes(payload.action) ? 60 * 60 * 1000 : 180000);
     child.on("error", fail);
     child.stdin.on("error", fail);
     child.stderr.on("data", chunk => { stderr = (stderr + chunk.toString("utf8")).slice(-16384); });
@@ -240,7 +219,10 @@ function resolveMod(characterName, modName) {
   files.assertOutsideGame(resolved, paths().gamePath);
   return resolved;
 }
-const reloadMod = require("./reload.cjs").createModReloader({ paths, resolveMod, characterIds, sync, runNative: args => sourceComponent.runNative(args), runWorker });
+const reloadMod = require("./reload.cjs").createModReloader({ paths, resolveMod, sync,
+  runNative: args => sourceComponent.runNative(args),
+  buildPatch: (p, options) => bundleCache.buildPatch(p, enabledEntries(), options),
+});
 const cursorService = require("./cursor.cjs").createCursorService({ getGamePath: () => paths().gamePath, getStateRoot: () => path.join(paths().root, "SystemCursor") });
 async function toggleMod({ characterName, modName, enable, autoReload = true, confirmedConflictIds = [] }) {
   if (processing) return { success: false, error: i18n.t("arknights.errors.busy") };
@@ -253,6 +235,10 @@ async function toggleMod({ characterName, modName, enable, autoReload = true, co
     const target = path.join(path.dirname(current), enable ? cleanName : "DISABLED_" + cleanName);
     if (current === target) return { success: true, autoReloaded: false, alreadyInState: true };
     if (fs.existsSync(target)) throw Error(i18n.t("arknights.errors.invalidPath"));
+    const p = paths();
+    if (enable && p.gamePath && fs.existsSync(p.gamePath)) {
+      await bundleCache.prepareMods(p, [{ path: current, name: cleanName, characterIds: characterIds(characterName) }], { verify: true });
+    }
     files.renameDirectory(current, target);
     const previousApprovals = configStore.currentConfig.arknightsConflictApprovals;
     try {
@@ -340,9 +326,10 @@ async function createCopy({ token, selectedIds }) {
     const scope = require("./appearance.cjs").classifyResources(selected, appearances);
     require("../../mods/appearance.cjs").writeModAppearanceSectionMetadata(stage, report.characterName, scope.sectionId, { gameId: GAME, source: "arknights-resources" });
     require("../../system/files.cjs").moveDirectoryWithFallback(stage, target);
+    const preparationWarnings = await prebuildImportedMods([target]);
     reports.delete(token);
     require("../../desktop/notifications.cjs").notifyCharacterListChanged(report.characterName, { gameId: GAME, reason: "arknights-copy" });
-    return { success: true, modName: path.basename(target).replace(/^DISABLED_/, ""), path: target, count: result.written, scope, warnings: result.warnings };
+    return { success: true, modName: path.basename(target).replace(/^DISABLED_/, ""), path: target, count: result.written, scope, warnings: result.warnings, preparationWarnings };
   } finally {
     if (fs.existsSync(stage)) fs.rmSync(stage, { recursive: true, force: true });
   }
@@ -360,6 +347,29 @@ async function setAbPath({ characterName, modName }) {
   catch (error) { syncError = error.message; }
   require("../../desktop/notifications.cjs").notifyCharacterListChanged(characterName, { gameId: GAME, modName, reason: "ab-path" });
   return { success: true, keyRoot: derived.keyRoot, bundleRoot: derived.bundleRoot, syncError };
+}
+function repairAbPaths() {
+  const { gamePath, library } = paths();
+  if (!gamePath || !fs.existsSync(gamePath)) throw Error(i18n.t("arknights.errors.gameMissing"));
+  validateLibrary(library, gamePath);
+  const mods = directories.listCharacterDirectories(library, GAME).flatMap(character =>
+    fs.readdirSync(character.characterRootPath, { withFileTypes: true })
+      .filter(mod => mod.isDirectory() && !mod.name.startsWith("."))
+      .map(mod => ({
+        directory: path.join(character.characterRootPath, mod.name),
+        name: character.displayName + "/" + mod.name.replace(files.DISABLED, ""),
+      })),
+  );
+  const report = abRepair.repairLibrary(gamePath, mods);
+  let syncError = "";
+  if (report.repairedMods) {
+    try { sync({ force: true }); }
+    catch (error) { syncError = error.message; }
+    require("../../desktop/notifications.cjs").notifyCharacterListChanged("__all__", {
+      gameId: GAME, reason: "ab-repair", resourcesChanged: false,
+    });
+  }
+  return { success: true, ...report, syncError };
 }
 async function textConfigInspect({ characterName, modName }) {
   const source = resolveMod(characterName, modName);
@@ -434,6 +444,7 @@ function registerIpc() {
     "arknights:analyze": analyze,
     "arknights:create-copy": createCopy,
     "arknights:set-ab-path": setAbPath,
+    "arknights:repair-ab-paths": repairAbPaths,
     "arknights:text-config-inspect": textConfigInspect,
     "arknights:text-config-save": textConfigSave
   })) electron.ipcMain.handle(channel, async (_, args) => {
@@ -446,4 +457,4 @@ function registerIpc() {
   });
 }
 
-module.exports = { GAME, paths, enabledEntries, generatedFingerprint, componentFingerprint, validateLibrary, initialize, status, sync, onModsChanged, assertCanEnable, prepareImportedMod, prepareLoader, launch, runWorker, toggleMod, registerIpc };
+module.exports = { GAME, paths, enabledEntries, validateLibrary, initialize, status, sync, onModsChanged, assertCanEnable, prepareImportedMod, prebuildImportedMods, prepareLoader, launch, runWorker, toggleMod, registerIpc };

@@ -196,15 +196,26 @@ function inspectAppearance(modDir, sections) {
 let appearanceWorker = null;
 let nextRequestId = 0;
 const pending = new Map();
+const inFlight = new Map();
 function inspectAppearances(modDirs, sections) {
   if (!modDirs.length) return Promise.resolve([]);
   return requestWorker({ modDirs, sections });
 }
 function inspectResourceConflicts(entries) {
   if (entries.length < 2) return Promise.resolve([]);
-  return requestWorker({ action: "conflicts", entries });
+  return requestWorker({ action: "conflicts", entries: entries.map(({ path, name }) => ({ path, name })) });
 }
 function requestWorker(payload) {
+  // Only concurrent equivalent reads share a result. A later refresh reads
+  // the library again so external file changes remain visible.
+  const key = JSON.stringify(payload);
+  const existing = inFlight.get(key);
+  if (existing) return existing;
+  const request = sendWorkerRequest(payload).finally(() => inFlight.delete(key));
+  inFlight.set(key, request);
+  return request;
+}
+function sendWorkerRequest(payload) {
   if (!appearanceWorker) {
     const { Worker } = require("node:worker_threads");
     const worker = new Worker(path.join(__dirname, "appearance-worker.cjs"));

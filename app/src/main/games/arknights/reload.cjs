@@ -9,7 +9,7 @@ const i18n = require("../../../shared/i18n/core.cjs");
 const modId = directory => crypto.createHash("sha256").update(directory).digest("hex").slice(0, 20);
 const samePath = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
 
-function createModReloader({ paths, resolveMod, characterIds, sync, runNative, runWorker }) {
+function createModReloader({ paths, resolveMod, sync, runNative, buildPatch }) {
   return async function reloadMod({ characterName, modName, optional = false }, { alreadyDeployed = false } = {}) {
     const p = paths();
     // Snapshot the committed Mod before the first IPC await. Edits while the
@@ -37,10 +37,8 @@ function createModReloader({ paths, resolveMod, characterIds, sync, runNative, r
     }
     files.assertNoLinks(indexDirectory);
     const index = JSON.parse(fs.readFileSync(path.join(indexDirectory, "bundle-index.json"), "utf8"));
-    if (index.schemaVersion !== 1 || !Array.isArray(index.bundles) || index.bundles.length > 200) throw Error(i18n.t("arknights.errors.reloadUnavailable"));
+    if (index.schemaVersion !== 1 || !Array.isArray(index.bundles) || index.bundles.length > 4096) throw Error(i18n.t("arknights.errors.reloadUnavailable"));
     const source = deployedSource || resolveMod(characterName, modName);
-    const id = modId(path.join(path.dirname(source), path.basename(source).replace(files.DISABLED, "")));
-    const affectedBundles = index.bundles.filter(bundle => bundle.inputs?.some(input => input.startsWith(id + "/"))).map(bundle => bundle.logical);
     const fingerprintMemo = {};
     const fingerprint = files.fingerprint(source, {}, fingerprintMemo);
     if (alreadyDeployed && files.fingerprintVersion(source) !== deployedVersion) throw Error(i18n.t("arknights.errors.changed"));
@@ -51,7 +49,7 @@ function createModReloader({ paths, resolveMod, characterIds, sync, runNative, r
     files.assertOutsideGame(output, p.gamePath);
     let sent = false;
     try {
-      const built = await runWorker({ action: "build-bundles", source: p.destination, gamePath: p.gamePath, output, scopeSource: source, affectedBundles, characterIds: characterIds(characterName) });
+      const built = await buildPatch(p, { output, source, previousBundles: index.bundles });
       if (files.fingerprint(source, {}, fingerprintMemo) !== fingerprint || !samePath(paths().bundleRoot, p.bundleRoot) || paths().gamePath !== p.gamePath || paths().library !== p.library) throw Error(i18n.t("arknights.errors.changed"));
       const touched = new Set([...built.bundles, ...built.removedBundles].map(bundle => bundle.logical.toLowerCase()));
       const changedSources = new Set([...built.bundles, ...built.removedBundles].map(bundle => bundle.source?.toLowerCase()).filter(Boolean));

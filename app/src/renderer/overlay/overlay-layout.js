@@ -62,7 +62,6 @@ export function renderLayout() {
             <div class="toolbar-spacer"></div>
             <button type="button" class="icon-btn" id="focusEnabledBtn" title="${t("overlay.focus.enabledHint")}">${icon("target")}</button>
             <button type="button" class="icon-btn active" id="overlayCollectionBtn" title="${t("overlay.collections.hide")}" aria-pressed="true">${icon("layers")}</button>
-            <button type="button" class="icon-btn sort-btn" id="exclusiveBtn" data-sort="exclusive" title="${t("overlay.selection.single")}">${icon("radio")}</button>
             <button type="button" class="icon-btn" id="viewModeBtn" title="${t("overlay.view.toggle")}">
                 <span id="viewModeIcon"></span>
                 <span class="sr-only" id="viewModeLabel">${t("overlay.view.gallery")}</span>

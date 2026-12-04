@@ -29,14 +29,15 @@ function assertOutsideGame(file, gamePath) {
   assertNoLinks(file);
   if (gamePath && inside(file, path.dirname(gamePath))) throw Error(i18n.t("arknights.errors.gameWrite"));
 }
-function walk(root, { includeDisabled = false, maxBytes = 2 * 1024 * 1024 * 1024, maxFiles = 20000 } = {}) {
+function walk(root, { includeDisabled = false, includeManifests = false, maxBytes = 2 * 1024 * 1024 * 1024, maxFiles = 20000 } = {}) {
   assertNoLinks(root);
   const files = [];
   let bytes = 0;
   function visit(directory, depth) {
     if (depth > 24) throw Error(i18n.t("arknights.errors.tooLarge"));
     for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
-      if (ignored(entry.name) || (!includeDisabled && DISABLED.test(entry.name))) continue;
+      if (ignored(entry.name) && !(includeManifests && entry.name === RESOURCE_MANIFEST)) continue;
+      if (!includeDisabled && DISABLED.test(entry.name)) continue;
       if (entry.isSymbolicLink()) throw Error(i18n.t("arknights.errors.link"));
       const file = path.join(directory, entry.name);
       if (entry.isDirectory()) visit(file, depth + 1);

@@ -27,11 +27,12 @@ function inspectEntries(entries) {
       const previous = keys.get(identity.key) || [];
       for (const other of previous) {
         if (identity.bundle && other.bundle && identity.bundle !== other.bundle) continue;
-        if (other.name !== entry.name && digest(identity.path) !== digest(other.path)) {
-          const sources = [[other.name, other.bundle || "", digest(other.path)], [entry.name, identity.bundle || "", digest(identity.path)]].sort((a, b) => a[0].localeCompare(b[0]));
+          if (other.name === entry.name) continue;
+          const currentHash = digest(identity.path), otherHash = digest(other.path);
+          if (currentHash === otherHash) continue;
+          const sources = [[other.name, other.bundle || "", otherHash], [entry.name, identity.bundle || "", currentHash]].sort((a, b) => a[0].localeCompare(b[0]));
           const id = crypto.createHash("sha256").update(JSON.stringify([identity.key, sources])).digest("hex");
-          conflicts.push({ id, hash: identity.key, mods: [other.name, entry.name], files: [{ path: other.path, modPath: other.modPath, sha256: digest(other.path) }, { path: identity.path, modPath: entry.path, sha256: digest(identity.path) }] });
-        }
+          conflicts.push({ id, hash: identity.key, mods: [other.name, entry.name], files: [{ path: other.path, modPath: other.modPath, sha256: otherHash }, { path: identity.path, modPath: entry.path, sha256: currentHash }] });
       }
       previous.push({ ...identity, name: entry.name, modPath: entry.path });
       keys.set(identity.key, previous);
@@ -80,20 +81,16 @@ function deploy({ entries, library, destination, gamePath, changedModPath = "", 
       && Number(file?.size || 0) >= 64 * 1024;
   }
   function place(source, target, existing, unchanged, shouldLink) {
-    const sourceFile = source;
+    if (shouldLink) {
+      try { link(source, target); return; } catch {}
+    }
     if (unchanged && existing && fs.existsSync(existing)) {
       files.assertNoLinks(existing);
-      if (shouldLink) {
-        try { link(sourceFile, target); return; } catch {}
-      }
       try { link(existing, target); return; } catch {}
       copy(existing, target);
       return;
     }
-    if (shouldLink) {
-      try { link(sourceFile, target); return; } catch {}
-    }
-    copy(sourceFile, target);
+    copy(source, target);
   }
   if (!fs.existsSync(destination) && fs.existsSync(previous) && owned(previous)) files.renameDirectory(previous, destination, rename);
   if (fs.existsSync(destination) && !owned(destination)) throw Error(i18n.t("arknights.errors.unowned"));

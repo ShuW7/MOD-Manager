@@ -546,6 +546,7 @@ async function moveIntegratedModsToCurrentMods(sourceModsDir, targetModsDir, {
 }
 async function installIntegratedModsPackageIfPresent(sourceRoot, {
   cleanupSource = false,
+  notify = true,
   onProgress = null,
   gameId: gameId2 = gamesSettings.getActiveGameScopeId(),
   appearanceRequest = null,
@@ -591,12 +592,15 @@ async function installIntegratedModsPackageIfPresent(sourceRoot, {
     throw new Error(i18n.t("backend.imports.integrated.integratedContentEmpty"));
   }
   let restoredBakCount = 0;
-  for (const modDir of moveResult.installedModDirs) {
+  for (const [index, modDir] of moveResult.installedModDirs.entries()) {
     restoredBakCount += modsBackups.restorePersistBakFiles(modDir);
-    if (gameId2 === "arknights") require("../games/arknights/service.cjs").prepareImportedMod(modDir);
+    if (gameId2 === "arknights") moveResult.installedModDirs[index] = require("../games/arknights/service.cjs").prepareImportedMod(modDir);
   }
+  const preparationWarnings = gameId2 === "arknights"
+    ? await require("../games/arknights/service.cjs").prebuildImportedMods(moveResult.installedModDirs)
+    : [];
   modsConflicts.clearConflictCache();
-  desktopNotifications.notifyAllModWindowsChanged("__all__", { gameId: gameId2 });
+  if (notify) desktopNotifications.notifyAllModWindowsChanged("__all__", { gameId: gameId2 });
   if (cleanupSource && sourceRoot && fs.existsSync(sourceRoot) && !systemPaths.isSameResolvedPath(sourceRoot, targetModsDir)) {
     try {
       fs.rmSync(sourceRoot, {
@@ -615,6 +619,7 @@ async function installIntegratedModsPackageIfPresent(sourceRoot, {
     sourceModsDir,
     targetModsDir,
     restoredBakCount,
+    ...(preparationWarnings.length ? { preparationWarnings } : {}),
     ...moveResult
   };
 }

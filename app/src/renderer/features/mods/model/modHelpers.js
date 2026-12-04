@@ -114,8 +114,9 @@ const previewAspectRatioCache = new Map();
 function getModViewStateStorageKey(gameId, characterName) {
   return `modview-state-${gameId || "default"}-${characterName || "unknown"}`;
 }
+const modViewPreferencePrefix = "modview-prefs-";
 function getModViewPreferenceStorageKey(gameId, characterName) {
-  return `modview-prefs-${gameId || "default"}-${characterName || "unknown"}`;
+  return `${modViewPreferencePrefix}${gameId || "default"}-${characterName || "unknown"}`;
 }
 function readModViewState(storageKey) {
   try {
@@ -143,26 +144,20 @@ function readModViewState(storageKey) {
 }
 function readModViewPreferences(storageKey) {
   try {
-    const raw = localStorage.getItem(storageKey);
-    if (!raw)
-      return {
-        localCollectionsEnabled: false,
-        exclusiveMode: false,
-        selectionModeVersion: 2,
-      };
-    const parsed = JSON.parse(raw);
-    return {
-      localCollectionsEnabled: parsed?.localCollectionsEnabled === true,
-      exclusiveMode: parsed?.selectionModeVersion === 2 && parsed?.exclusiveMode === true,
-      selectionModeVersion: 2,
-    };
+    const parsed = JSON.parse(localStorage.getItem(storageKey));
+    return { localCollectionsEnabled: parsed?.localCollectionsEnabled === true };
   } catch {
-    return {
-      localCollectionsEnabled: false,
-      exclusiveMode: false,
-      selectionModeVersion: 2,
-    };
+    return { localCollectionsEnabled: false };
   }
+}
+function normalizeModViewPreferences() {
+  try {
+    for (const key of Object.keys(localStorage)) {
+      if (!key.startsWith(modViewPreferencePrefix)) continue;
+      const normalized = JSON.stringify(readModViewPreferences(key));
+      if (localStorage.getItem(key) !== normalized) localStorage.setItem(key, normalized);
+    }
+  } catch {}
 }
 function dataTransferIncludesImage(dataTransfer) {
   if (!dataTransfer) return false;
@@ -186,6 +181,7 @@ export {
   getAppearanceSectionStorageKey,
   readModViewState,
   readModViewPreferences,
+  normalizeModViewPreferences,
   DEFAULT_PREVIEW_ASPECT_RATIO,
   getModAppearanceSectionId,
   getAppearanceImportTargetName,
