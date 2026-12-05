@@ -21,6 +21,41 @@ test('voice lines belong to the operator base outfit', t => {
   assert.equal(result.sectionId, 'base');
 });
 
+test('configured voice Mods select WAVs by clip and keep language and skin identities', t => {
+  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'qaqr-voice-map-'));
+  t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+  const { inspect, assertLoadable } = require('../app/src/main/games/arknights/files.cjs');
+  const { findConflicts } = require('../app/src/main/games/arknights/deployment.cjs');
+  const character = 'char_003_kalts_boc#6';
+  const section = { kind: 'official-skin', sectionId: 'skin:kalts.boc.6', aliases: [character] };
+  function mod(name, group, stem, clip = 'CN_002', characterId = character) {
+    const dir = path.join(fixture, name);
+    fs.mkdirSync(path.join(dir, 'wav'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'wav', `${stem}.wav`), name);
+    fs.writeFileSync(path.join(dir, 'mod.ini'), `[mod]\ntype = audio\nvoice_group = ${group}\ncharacter = ${characterId}\naudio_root = wav\nauto_map_by_stem = false\n\n[map]\n${clip} = ${stem}.wav\n`);
+    return { path: dir, name };
+  }
+  const chinese = mod('CN skin', 'Voice_CN', '交谈一');
+  const overlap = mod('CN skin overlap', 'Voice_CN', 'CN_007_-4488200830803703160');
+  const japanese = mod('JP skin', 'Voice', '交谈一');
+  const base = mod('CN base', 'Voice_CN', '交谈一', 'CN_002', 'char_003_kalts');
+  fs.writeFileSync(path.join(chinese.path, 'wav', 'unused.wav'), 'unmapped audio');
+  fs.writeFileSync(path.join(chinese.path, '.qaqr-resources.json'), JSON.stringify({ schemaVersion: 1, resources: [
+    { file: 'wav/交谈一.wav', bundle: 'audio/sound_beta_2/voice/char_003_kalts.ab', target: 'voice_jp_char_003_kalts_CN_007.wav' },
+    { file: 'wav/removed.wav', bundle: 'audio/sound_beta_2/voice/char_003_kalts.ab', target: 'voice_jp_char_003_kalts_CN_008.wav' },
+  ] }));
+  const result = assertLoadable(chinese.path);
+  assert.deepEqual(result.resources.filter(file => file.ext === '.wav').map(file => file.name), ['交谈一.wav']);
+  assert.deepEqual(result.identities.map(({ key, bundle }) => ({ key, bundle })), [{
+    key: `voice_cn_${character}_cn_002.wav`, bundle: `audio/sound_beta_2/voice_cn/${character}.ab`,
+  }]);
+  assert.equal(inspectAppearance(chinese.path, [section]).sectionId, section.sectionId);
+  assert.equal(inspectAppearance(base.path, [section]).sectionId, 'base');
+  assert.deepEqual(findConflicts([chinese, overlap, japanese, base]).map(row => row.mods), [['CN skin', 'CN skin overlap']]);
+  fs.appendFileSync(path.join(chinese.path, 'mod.ini'), 'CN_008 = ../other.wav\n');
+  assert.throws(() => inspect(chinese.path), /mod\.ini/);
+});
+
 test('name card styles and home themes are shared account-wide cosmetics', () => {
   const amiya = catalog.characters.find(c => c.characterId === 'char_002_amiya').skins;
   const section = value => classifyResources([typeof value === 'string' ? { target: value, resource: value, bundle: 'arts/ui/namecardskin/[uc]nc_arc_1.ab' } : value], amiya);

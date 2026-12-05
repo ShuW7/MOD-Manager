@@ -115,12 +115,18 @@ function createBundleCache({ runWorker }) {
   }
 
   const originalVersion = (p, source) => version(relativeFile(path.dirname(p.gamePath), source));
-  const inputVersion = (entry, report) => hash(JSON.stringify([
-    [...(entry.characterIds || [])].sort(),
-    [...report.files, ...report.manifests].filter(file => file.ext !== ".txt")
-      .sort((a, b) => a.relative.localeCompare(b.relative))
-      .map(file => [slash(file.relative), file.dev, file.ino, file.size, file.mtimeMs]),
-  ]));
+  function inputVersion(entry, report) {
+    const inputs = [
+      [...(entry.characterIds || [])].sort(),
+      [...report.files, ...report.manifests].filter(file => file.ext !== ".txt")
+        .sort((a, b) => a.relative.localeCompare(b.relative))
+        .map(file => [slash(file.relative), file.dev, file.ino, file.size, file.mtimeMs]),
+    ];
+    // Recheck older voice caches whose worker inferred the clip from the WAV filename.
+    const voices = report.identities.filter(row => /\.wav$/i.test(row.path));
+    if (voices.length) inputs.push(voices.map(row => [slash(path.relative(entry.path, row.path)), row.bundle, row.key]).sort());
+    return hash(JSON.stringify(inputs));
+  }
 
   async function prepareMods(p, entries, { verify = false, deferred = false } = {}) {
     const context = cacheContext(p);

@@ -5,6 +5,8 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const i18n = require("../../../shared/i18n/core.cjs");
 const abMod = require("./ab-mod.cjs");
+const { logicalKey } = require("./ab-bundle-path.cjs");
+const { readVoiceBindings } = require("./voice-config.cjs");
 
 const BUNDLES = new Set([".ab", ".bundle", ".unity3d"]);
 const RESOURCES = new Set([".png", ".skel", ".atlas", ".wav", ".txt", ".json", ".ini"]);
@@ -54,9 +56,11 @@ function walk(root, { includeDisabled = false, includeManifests = false, maxByte
   return files;
 }
 function resourceKey(name) {
+  if (/^voice_(?:cn|jp)_.+\.wav$/i.test(name)) return name.toLowerCase();
   return name.toLowerCase().replace(/[\x23@]/g, "_").replace(/(?:\[alphe?\]|_alpha)(?=\.png$)/, "[alpha]").replace(/^illust_(?=char_)/, "");
 }
-function readBindings(root) {
+function readBindings(root, entries = []) {
+  const voice = readVoiceBindings(root, entries);
   const bindings = new Map();
   const manifests = [];
   // A manifest can bind thousands of files in the same directory. Verify each
@@ -93,11 +97,16 @@ function readBindings(root) {
         if (data.schemaVersion !== 1 || !Array.isArray(data.resources) || data.resources.length > 20000) throw Error(i18n.t("arknights.errors.invalidManifest"));
         for (const item of data.resources) {
           const resource = path.join(directory, relativePath(item.file));
+          const source = path.resolve(resource).toLowerCase();
+          // A legacy voice Mod may already carry a generated resource manifest.
+          // Its editable mod.ini supplies the current WAV selection and targets.
+          if (voice.bindings.has(source) || voice.ignored.has(source) ||
+              (resource.toLowerCase().endsWith(".wav") && voice.configs.has(path.resolve(directory).toLowerCase()))) continue;
           const bundle = relativePath(item.bundle).toLowerCase();
           const target = relativePath(item.target);
-          if (!inside(resource, directory) || bindings.has(resource.toLowerCase()) || !bundle.endsWith(".ab") || target.includes("/") || !checkedStat(resource)?.isFile()) throw Error(i18n.t("arknights.errors.invalidManifest"));
+          if (!inside(resource, directory) || bindings.has(source) || !bundle.endsWith(".ab") || target.includes("/") || !checkedStat(resource)?.isFile()) throw Error(i18n.t("arknights.errors.invalidManifest"));
           if (item.appearanceAliases != null && (!Array.isArray(item.appearanceAliases) || item.appearanceAliases.length > 32 || item.appearanceAliases.some(alias => typeof alias !== "string" || !alias || alias.length > 512 || /[\x00-\x1f]/.test(alias)))) throw Error(i18n.t("arknights.errors.invalidManifest"));
-          bindings.set(resource.toLowerCase(), { bundle, target, ...(item.appearanceAliases ? { appearanceAliases: item.appearanceAliases } : {}) });
+          bindings.set(source, { bundle, target, ...(item.appearanceAliases ? { appearanceAliases: item.appearanceAliases } : {}) });
         }
         manifests.push({ path: file, relative: path.relative(root, file), size: stat.size, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, ino: stat.ino, dev: stat.dev });
       } else if (entry.isDirectory() && !ignored(entry.name) && !DISABLED.test(entry.name)) {
@@ -108,29 +117,22 @@ function readBindings(root) {
     }
   }
   visit(root);
-  return { bindings, manifests };
+  for (const [file, binding] of voice.bindings) bindings.set(file, binding);
+  return { bindings, manifests, ignoredVoice: voice.ignored };
 }
 function inspect(root) {
   const files = walk(root);
-  const { bindings, manifests } = readBindings(root);
+  const { bindings, manifests, ignoredVoice } = readBindings(root, files);
   const bundles = files.filter(file => BUNDLES.has(file.ext));
-  const resources = files.filter(file => RESOURCES.has(file.ext));
+  const resources = files.filter(file => RESOURCES.has(file.ext) && !ignoredVoice.has(path.resolve(file.path).toLowerCase()));
   const collisions = [];
   const seen = new Map();
-  const audioKeys = new Map();
   const identities = [];
-  for (const ini of resources.filter(file => file.name.toLowerCase() === "mod.ini")) {
-    const content = fs.readFileSync(ini.path, "utf8");
-    const character = content.match(/^\s*character\s*=\s*(char_\d+_[\w]+)/im)?.[1];
-    const group = content.match(/^\s*voice_group\s*=\s*(\w+)/im)?.[1];
-    if (character && group) audioKeys.set(path.dirname(ini.path), `${group}/${character}`.toLowerCase());
-  }
   for (const file of resources) {
     if ([".ini", ".txt", ".json"].includes(file.ext) && !/^(?:sp_dyn_|dyn_|entry_|front_|back_|build_)/i.test(file.name)) continue;
-    const scope = file.ext === ".wav" ? [...audioKeys].filter(([dir]) => inside(file.path, dir)).sort((a, b) => b[0].length - a[0].length)[0]?.[1] : "";
-    const binding = bindings.get(file.path.toLowerCase());
-    const key = (scope ? `audio:${scope}/` : "") + resourceKey(binding?.target || file.name);
-    const bundle = binding?.bundle || "";
+    const binding = bindings.get(path.resolve(file.path).toLowerCase());
+    const key = resourceKey(binding?.target || file.name);
+    const bundle = file.ext === ".wav" && binding ? logicalKey(binding.bundle) : binding?.bundle || "";
     const identity = `${bundle}::${key}`;
     if (seen.has(identity)) collisions.push({ key: identity, files: [seen.get(identity), file.relative] });
     else seen.set(identity, file.relative);
@@ -139,7 +141,9 @@ function inspect(root) {
   return { files, resources, bundles, collisions, identities, manifests, keys: [...seen.keys()], ab: abMod.readConfig(root), kind: bundles.length ? "bundle" : resources.length ? "m4a" : "unknown" };
 }
 function fingerprintInputs(root, options = {}) {
-  return [...walk(root, { ...options, includeDisabled: true }), ...readBindings(root).manifests].sort((a, b) => a.relative.localeCompare(b.relative));
+  const inputs = walk(root, { ...options, includeDisabled: true });
+  const active = inputs.filter(file => !file.relative.split(path.sep).some(part => DISABLED.test(part)));
+  return [...inputs, ...readBindings(root, active).manifests].sort((a, b) => a.relative.localeCompare(b.relative));
 }
 const inputVersion = inputs => JSON.stringify(inputs.map(file => [file.relative, file.dev, file.ino, file.size, file.mtimeMs, file.ctimeMs]));
 function fingerprintVersion(root) { return inputVersion(fingerprintInputs(root)); }

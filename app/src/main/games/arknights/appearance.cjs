@@ -149,10 +149,11 @@ function classifyResources(resources, sections) {
 }
 
 function inspectAppearance(modDir, sections) {
-  const entries = files.walk(modDir);
-  const { bindings } = files.readBindings(modDir);
+  const scanned = files.walk(modDir);
+  const { bindings, ignoredVoice } = files.readBindings(modDir, scanned);
+  const entries = scanned.filter(file => !ignoredVoice.has(path.resolve(file.path).toLowerCase()));
   const names = [...entries.filter(file => files.RESOURCES.has(file.ext) && ![".txt", ".ini"].includes(file.ext)).map(file => {
-    const binding = bindings.get(file.path.toLowerCase());
+    const binding = bindings.get(path.resolve(file.path).toLowerCase());
     // The relative path keeps folder-layout Mods (charavatars/…) identifiable
     // before any PC binding exists.
     return binding ? { resource: binding.target, bundle: binding.bundle, appearanceAliases: binding.appearanceAliases } : file.relative.split(path.sep).join("/");
@@ -160,7 +161,7 @@ function inspectAppearance(modDir, sections) {
   // Battle/base chibis also contain animated Spine skeletons. Only portrait
   // resources identify a dynamic illustration; a .skel extension does not.
   const dynamic = entries.some(file => {
-    const binding = bindings.get(file.path.toLowerCase());
+    const binding = bindings.get(path.resolve(file.path).toLowerCase());
     const target = path.posix.basename(String(binding?.target || file.name).replace(/\\/g, "/"));
     return /^arts\/dynchars\//i.test(binding?.bundle || "") || /^(?:(?:sp_|entry_)?dyn_(?:illust|portrait|entrance)_)/i.test(target);
   });
